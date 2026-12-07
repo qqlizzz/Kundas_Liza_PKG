@@ -153,14 +153,10 @@ class ClippingLabApp:
         self.stats_text.pack(fill=tk.BOTH, expand=True, pady=6)
 
         hint = (
-            "Управление мышкой:
-"
-            "• ЛКМ внутри окна — перетаскивать окно
-"
-            "• ЛКМ у правого-нижнего угла — менять размер
-"
-            "• ЛКМ на фоне — панорамирование
-"
+            "Управление мышкой:"
+            "• ЛКМ внутри окна — перетаскивать окно"
+            "• ЛКМ у правого-нижнего угла — менять размер"
+            "• ЛКМ на фоне — панорамирование"
             "• Колёсико мыши — масштаб (zoom)"
         )
         ttk.Label(side_panel, text=hint, justify=tk.LEFT).pack(anchor=tk.W)
@@ -442,8 +438,7 @@ class ClippingLabApp:
             ])
 
         self.stats_text.delete("1.0", tk.END)
-        self.stats_text.insert(tk.END, "
-".join(info_lines))
+        self.stats_text.insert(tk.END, "".join(info_lines))
 
     def open_corner_cases_window(self) -> None:
         rows = build_corner_case_table(self.win, self.convex_poly, self.subj_poly)
