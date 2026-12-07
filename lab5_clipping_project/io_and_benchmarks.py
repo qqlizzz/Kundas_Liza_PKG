@@ -34,14 +34,6 @@ DEFAULT_SAMPLE_INPUT = """8
 
 
 def parse_input_file_content(text: str) -> Tuple[List[Segment], RectWindow]:
-    """
-    Разбор входного файла по формату методички:
-      n
-      X1_1 Y1_1 X2_1 Y2_1
-      ...
-      X1_n Y1_n X2_n Y2_n
-      Xmin Ymin Xmax Ymax
-    """
     tokens = []
     for line in text.splitlines():
         clean = line.split("#", 1)[0].strip()
@@ -74,10 +66,6 @@ def parse_input_file_content(text: str) -> Tuple[List[Segment], RectWindow]:
 
 
 def generate_stream_segments(count: int, span: float = 1000.0, seed: int = 42) -> List[Segment]:
-    """
-    Генерация потока из N (например, 500 000+) отрезков со смешанным
-    кластерным и равномерным распределением.
-    """
     rng = random.Random(seed)
     clusters = [
         (rng.uniform(-span * 0.7, span * 0.7), rng.uniform(-span * 0.7, span * 0.7))
@@ -105,9 +93,6 @@ def generate_stream_segments(count: int, span: float = 1000.0, seed: int = 42) -
 
 
 def build_corner_case_table(win: RectWindow, convex_poly: Polygon, subj_poly: Polygon) -> List[dict]:
-    """
-    Формирует обязательные тест-кейсы для вырожденных случаев (Corner Cases).
-    """
     w = win.normalized()
     rows = []
 
@@ -161,12 +146,6 @@ def build_corner_case_table(win: RectWindow, convex_poly: Polygon, subj_poly: Po
 
 
 def run_analytical_benchmarks(base_segments: List[Segment], win: RectWindow) -> dict:
-    """
-    Выполняет серию замеров для аналитического отчёта (9–10 баллов):
-      1. Сравнение Лианга–Барски и Сазерленда–Коэна по числу умножений и делений.
-      2. Зависимость времени отсечения от глубины Quadtree.
-      3. Зависимость времени отсечения от плотности данных.
-    """
     sample_segs = base_segments[: min(50_000, len(base_segments))]
     st_lb = OpStats()
     st_cs = OpStats()
@@ -208,45 +187,28 @@ def run_analytical_benchmarks(base_segments: List[Segment], win: RectWindow) -> 
         brute_density_ms.append((time.perf_counter() - t_b) * 1000.0)
 
     report_text = (
-        "=== АНАЛИТИЧЕСКИЙ ОТЧЁТ (ЛР №5, Вариант 2, 9–10 баллов) ===
-"
-        f"Выборка для сравнения алгоритмов: {len(sample_segs)} отрезков
-"
+        "=== АНАЛИТИЧЕСКИЙ ОТЧЁТ (ЛР №5, Вариант 2, 9–10 баллов) ===\n"
+        f"Выборка для сравнения алгоритмов: {len(sample_segs)} отрезков\n"
         f"• Лианг–Барски (параметрический): время={t_lb_ms:.2f} мс | mul={st_lb.mul}, div={st_lb.div}, "
-        f"всего арифм. оп.={st_lb.total_arith}, сравнений={st_lb.comparisons}
-"
+        f"всего арифм. оп.={st_lb.total_arith}, сравнений={st_lb.comparisons}\n"
         f"• Сазерленд–Коэн (структурный):   время={t_cs_ms:.2f} мс | mul={st_cs.mul}, div={st_cs.div}, "
-        f"всего арифм. оп.={st_cs.total_arith}, сравнений={st_cs.comparisons}
-
-"
-        "Зависимость времени запроса от глубины Quadtree (N = 500 000):
-"
-        + "
-".join(
-            f"  depth={d:2d} -> время={tm:6.3f} мс, посещено узлов={vis}"
+        f"всего арифм. оп.={st_cs.total_arith}, сравнений={st_cs.comparisons}\n"
+        "Зависимость времени запроса от глубины Quadtree (N = 500 000):\n"
+        + "".join(
+            f"  depth={d:2d} -> время={tm:6.3f} мс, посещено узлов={vis}\n"
             for d, tm, vis in zip(depths, depth_times_ms, depth_visited)
         )
-        + "
-
-Зависимость времени от плотности данных (Quadtree+AABB vs AABB-скан):
-"
-        + "
-".join(
+        + "\nЗависимость времени от плотности данных (Quadtree+AABB vs AABB-скан):\n"
+        + "\n".join(
             f"  N={n_c:7d} -> Quadtree={qm:6.3f} мс | Линейный скан={bm:6.3f} мс"
             for n_c, qm, bm in zip(densities, qt_density_ms, brute_density_ms)
         )
-        + "
-
-Выводы:
-"
+        + "\n\nВыводы:\n"
         "1. Параметрический алгоритм Лианга–Барски вычисляет параметры t вхождения/выхода за один проход "
-        "по 4 границам без многократного пересчёта координат на каждом шаге.
-"
-        "2. Битовая маска AABB отсекает кластеры и отдельные отрезки за O(1) до вызова точного отсечения.
-"
+        "по 4 границам без многократного пересчёта координат на каждом шаге.\n"
+        "2. Битовая маска AABB отсекает кластеры и отдельные отрезки за O(1) до вызова точного отсечения.\n"
         "3. Quadtree сокращает число проверяемых отрезков с O(N) до подмножества в окрестности окна, "
-        "обеспечивая визуализацию в реальном времени (вплоть до 60 FPS) на 500 000+ отрезках.
-"
+        "обеспечивая визуализацию в реальном времени (вплоть до 60 FPS) на 500 000+ отрезках.\n"
     )
 
     chart_path = None
