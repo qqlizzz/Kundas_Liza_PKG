@@ -2,7 +2,7 @@
 import numpy as np
 from PyQt5.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
                              QPushButton, QLabel, QFileDialog, QComboBox,
-                             QSlider, QGroupBox, QSpinBox)
+                             QSlider, QGroupBox, QSpinBox, QMessageBox)
 from PyQt5.QtGui import QPixmap, QImage, QPainter, QColor, QPen
 from PyQt5.QtCore import Qt
 from buffer_layer import BufferWrapper
@@ -26,7 +26,8 @@ class HistogramWidget(QWidget):
         painter.fillRect(self.rect(), QColor(255, 255, 255))
         if self.hist is None:
             return
-        w = self.width(); h = self.height()
+        w = self.width()
+        h = self.height()
         mx = self.hist.max()
         if mx == 0:
             return
@@ -76,6 +77,7 @@ class MainWindow(QMainWindow):
             "Equalize HSV (V only)",
             "CLAHE (HSV, V only)",
         ])
+        self.combo_method.currentTextChanged.connect(self._sync_controls)
         ctrl_layout.addWidget(QLabel("Method:"))
         ctrl_layout.addWidget(self.combo_method)
 
@@ -129,15 +131,32 @@ class MainWindow(QMainWindow):
         ctrl_layout.addWidget(hist_group)
 
         main_layout.addLayout(ctrl_layout, 1)
+        self._sync_controls(self.combo_method.currentText())
+
+    def _sync_controls(self, method):
+        is_smooth = method in ("Gaussian smooth", "Box smooth")
+        is_gaussian = method == "Gaussian smooth"
+        is_clahe = method == "CLAHE (HSV, V only)"
+
+        self.combo_edge.setEnabled(is_smooth)
+        self.spin_k.setEnabled(is_smooth)
+        self.slider_sigma.setEnabled(is_gaussian)
+        self.spin_tile.setEnabled(is_clahe)
+        self.slider_clip.setEnabled(is_clahe)
 
     def load_image(self):
         path, _ = QFileDialog.getOpenFileName(self, "Open", "", "Images (*.png *.jpg *.bmp *.jpeg)")
         if not path:
             return
-        qimg = QImage(path)
-        self.original = BufferWrapper.qimage_to_numpy(qimg)
-        self.processed = self.original.copy()
-        self._update_views()
+        try:
+            qimg = QImage(path)
+            if qimg.isNull():
+                raise ValueError("Не удалось загрузить изображение или файл повреждён.")
+            self.original = BufferWrapper.qimage_to_numpy(qimg)
+            self.processed = self.original.copy()
+            self._update_views()
+        except Exception as e:
+            QMessageBox.critical(self, "Load Error", f"{type(e).__name__}: {e}")
 
     def _update_views(self):
         if self.original is not None:
@@ -155,7 +174,9 @@ class MainWindow(QMainWindow):
 
     def apply(self):
         if self.original is None:
+            QMessageBox.information(self, "Info", "Сначала загрузите изображение через Load image.")
             return
+
         method = self.combo_method.currentText()
         edge = self.combo_edge.currentText()
         k = self.spin_k.value()
@@ -165,29 +186,38 @@ class MainWindow(QMainWindow):
         tile = self.spin_tile.value()
         clip = self.slider_clip.value() / 10.0
 
-        img = self.original
-        if method == "Gaussian smooth":
-            out = gaussian_smooth(img, k, sigma, edge)
-        elif method == "Box smooth":
-            out = box_smooth(img, k, edge)
-        elif method == "Median 3x3":
-            out = median_filter_3x3(img)
-        elif method == "Linear contrast":
-            out = linear_contrast(img)
-        elif method == "Equalize RGB":
-            out = equalize_rgb(img)
-        elif method == "Equalize HSV (V only)":
-            out = equalize_hsv(img)
-        elif method == "CLAHE (HSV, V only)":
-            out = clahe(img, tile, clip)
-        else:
-            out = img
-        self.processed = out
-        self._update_views()
+        try:
+            img = self.original
+            if method == "Gaussian smooth":
+                out = gaussian_smooth(img, k, sigma, edge)
+            elif method == "Box smooth":
+                out = box_smooth(img, k, edge)
+            elif method == "Median 3x3":
+                out = median_filter_3x3(img)
+            elif method == "Linear contrast":
+                out = linear_contrast(img)
+            elif method == "Equalize RGB":
+                out = equalize_rgb(img)
+            elif method == "Equalize HSV (V only)":
+                out = equalize_hsv(img)
+            elif method == "CLAHE (HSV, V only)":
+                out = clahe(img, tile, clip)
+            else:
+                out = img
+
+            self.processed = out
+            self._update_views()
+        except Exception as e:
+            QMessageBox.critical(self, "Processing Error", f"{type(e).__name__}: {e}")
 
     def save_result(self):
         if self.processed is None:
             return
         path, _ = QFileDialog.getSaveFileName(self, "Save", "result.png", "PNG (*.png);;JPEG (*.jpg)")
         if path:
-            BufferWrapper.numpy_to_qimage(self.processed).save(path)
+            try:
+                ok = BufferWrapper.numpy_to_qimage(self.processed).save(path)
+                if not ok:
+                    raise IOError("Не удалось сохранить файл по указанному пути.")
+            except Exception as e:
+                QMessageBox.critical(self, "Save Error", f"{type(e).__name__}: {e}")
