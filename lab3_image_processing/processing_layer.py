@@ -3,13 +3,20 @@ import numpy as np
 from buffer_layer import EdgePadding
 
 
-def _pad(img, pad, mode):
-    return EdgePadding.clamp(img, pad) if mode == 'clamp' else EdgePadding.reflect(img, pad)
+def _pad_axis(img, pad, mode, axis):
+    if pad == 0:
+        return img
+    pad_width = [(0, 0)] * img.ndim
+    pad_width[axis] = (pad, pad)
+    if mode == 'clamp':
+        return np.pad(img, pad_width, mode='edge')
+    return np.pad(img, pad_width, mode='reflect')
 
 
 def _conv1d_h(img, kernel, mode):
-    k = len(kernel); pad = k // 2
-    padded = _pad(img, pad, mode)
+    k = len(kernel)
+    pad = k // 2
+    padded = _pad_axis(img, pad, mode, axis=1)
     h, w, c = img.shape
     out = np.zeros((h, w, c), dtype=np.float64)
     for i, wt in enumerate(kernel):
@@ -18,8 +25,9 @@ def _conv1d_h(img, kernel, mode):
 
 
 def _conv1d_v(img, kernel, mode):
-    k = len(kernel); pad = k // 2
-    padded = _pad(img, pad, mode)
+    k = len(kernel)
+    pad = k // 2
+    padded = _pad_axis(img, pad, mode, axis=0)
     h, w, c = img.shape
     out = np.zeros((h, w, c), dtype=np.float64)
     for i, wt in enumerate(kernel):
@@ -135,7 +143,8 @@ def clahe_channel(channel, tile_size=32, clip_limit=2.0):
                 cdf = cdf / cdf[-1]
             luts[ty, tx] = np.clip(np.round(cdf * 255), 0, 255).astype(np.uint8)
     out = np.zeros_like(channel, dtype=np.float64)
-    ys = np.arange(h); xs = np.arange(w)
+    ys = np.arange(h)
+    xs = np.arange(w)
     ty_f = (ys / tile_h).astype(int).clip(0, n_tiles_y - 1)
     tx_f = (xs / tile_w).astype(int).clip(0, n_tiles_x - 1)
     fy = (ys / tile_h) - ty_f
@@ -143,12 +152,18 @@ def clahe_channel(channel, tile_size=32, clip_limit=2.0):
     ty_n = np.clip(ty_f + 1, 0, n_tiles_y - 1)
     tx_n = np.clip(tx_f + 1, 0, n_tiles_x - 1)
     for yy in range(h):
-        ty = ty_f[yy]; ty2 = ty_n[yy]; wy = fy[yy]
+        ty = ty_f[yy]
+        ty2 = ty_n[yy]
+        wy = fy[yy]
         for xx in range(w):
-            tx = tx_f[xx]; tx2 = tx_n[xx]; wx = fx[xx]
+            tx = tx_f[xx]
+            tx2 = tx_n[xx]
+            wx = fx[xx]
             val = channel[yy, xx]
-            v00 = luts[ty, tx, val]; v01 = luts[ty, tx2, val]
-            v10 = luts[ty2, tx, val]; v11 = luts[ty2, tx2, val]
+            v00 = luts[ty, tx, val]
+            v01 = luts[ty, tx2, val]
+            v10 = luts[ty2, tx, val]
+            v11 = luts[ty2, tx2, val]
             top = v00 * (1 - wx) + v01 * wx
             bot = v10 * (1 - wx) + v11 * wx
             out[yy, xx] = top * (1 - wy) + bot * wy
