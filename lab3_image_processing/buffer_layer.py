@@ -43,10 +43,14 @@ class BufferWrapper:
         v = mx
         s = np.where(mx > 0, diff / np.maximum(mx, 1e-12), 0.0)
         h = np.zeros_like(mx)
+        
+        # Безопасное деление для оттенка
+        safe_diff = np.maximum(diff, 1e-12)
+        
         mask = diff > 1e-12
-        m = mask & (mx == r); h[m] = (60 * ((g[m] - b[m]) / diff[m])) % 360
-        m = mask & (mx == g); h[m] = 60 * ((b[m] - r[m]) / diff[m]) + 120
-        m = mask & (mx == b); h[m] = 60 * ((r[m] - g[m]) / diff[m]) + 240
+        m = mask & (mx == r); h[m] = (60 * ((g[m] - b[m]) / safe_diff[m])) % 360
+        m = mask & (mx == g); h[m] = 60 * ((b[m] - r[m]) / safe_diff[m]) + 120
+        m = mask & (mx == b); h[m] = 60 * ((r[m] - g[m]) / safe_diff[m]) + 240
         return h, s, v * 255.0
 
     @staticmethod
