@@ -1,32 +1,15 @@
 import math
 import random
-import sys
 import time
-from PyQt5.QtCore import Qt, QRectF
-from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
-from PyQt5.QtWidgets import (
-    QApplication,
-    QComboBox,
-    QFormLayout,
-    QGraphicsScene,
-    QGraphicsView,
-    QGroupBox,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QMainWindow,
-    QPushButton,
-    QSpinBox,
-    QSplitter,
-    QVBoxLayout,
-    QWidget,
-)
+import tkinter as tk
+from tkinter import ttk
+import traceback
 
 try:
     import matplotlib
 
-    matplotlib.use("Qt5Agg")
-    from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
+    matplotlib.use("TkAgg")
+    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
     from matplotlib.figure import Figure
 
     HAS_MATPLOTLIB = True
@@ -34,623 +17,710 @@ except ImportError:
     HAS_MATPLOTLIB = False
 
 
-# ==========================================
-# 1. ВИРТУАЛЬНЫЙ РАСТР (IRasterTarget)
-# ==========================================
-class VirtualGrid:
-    def __init__(self, width=800, height=600):
-        self.width = width
-        self.height = height
-        self.grid = [[0.0 for _ in range(width)] for _ in range(height)]
-
-    def clear(self):
-        for y in range(self.height):
-            row = self.grid[y]
-            for x in range(self.width):
-                row[x] = 0.0
-
-    def set_pixel(self, x, y, intensity=1.0):
-        ix, iy = int(x), int(y)
-        if 0 <= ix < self.width and 0 <= iy < self.height:
-            clamped = max(0.0, min(1.0, float(intensity)))
-            if clamped > self.grid[iy][ix]:
-                self.grid[iy][ix] = clamped
-
-    def get_pixel(self, x, y):
-        ix, iy = int(x), int(y)
-        if 0 <= ix < self.width and 0 <= iy < self.height:
-            return self.grid[iy][ix]
-        return 0.0
+def _cell_rect(canvas, col, row, scale, fill, outline="", stipple=""):
+    x0 = col * scale
+    y0 = row * scale
+    canvas.create_rectangle(
+        x0, y0, x0 + scale, y0 + scale,
+        fill=fill, outline=outline, stipple=stipple
+    )
 
 
-# ==========================================
-# 2. РАСТРОВЫЕ АЛГОРИТМЫ (RasterEngine)
-# ==========================================
-class RasterEngine:
-    @staticmethod
-    def step_by_step_line(x0, y0, x1, y1, target):
-        """Пошаговый алгоритм растеризации отрезка (y = kx + b)"""
-        x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
-        dx = x1 - x0
-        dy = y1 - y0
-        if dx == 0 and dy == 0:
-            target.set_pixel(x0, y0, 1.0)
-            return
+def _gray_hex(intensity):
+    """Переводит интенсивность [0..1] в оттенок серого от белого (#ffffff) к чёрному (#111111)."""
+    val = max(0.0, min(1.0, float(intensity)))
+    g = int(round(255.0 * (1.0 - val)))
+    return f"#{g:02x}{g:02x}{g:02x}"
 
-        if abs(dx) >= abs(dy):
-            if x0 > x1:
-                x0, x1 = x1, x0
-                y0, y1 = y1, y0
-            k = (y1 - y0) / (x1 - x0)
-            b = y0 - k * x0
-            for x in range(x0, x1 + 1):
-                y = round(k * x + b)
-                target.set_pixel(x, y, 1.0)
+
+def draw_step_by_step(canvas, x1, y1, x2, y2, color="black", scale=20):
+    """Простейший алгоритм через уравнение прямой y = kx + b"""
+    dx = x2 - x1
+    dy = y2 - y1
+
+    if dx == 0 and dy == 0:
+        _cell_rect(canvas, x1, y1, scale, color)
+        return
+
+    if dx == 0:
+        for y in range(min(y1, y2), max(y1, y2) + 1):
+            _cell_rect(canvas, x1, y, scale, color)
+        return
+
+    k = dy / dx
+    b = y1 - k * x1
+
+    if abs(k) <= 1:
+        start, end = (x1, x2) if x1 < x2 else (x2, x1)
+        for x in range(start, end + 1):
+            y = round(k * x + b)
+            _cell_rect(canvas, x, y, scale, color)
+    else:
+        start, end = (y1, y2) if y1 < y2 else (y2, y1)
+        for y in range(start, end + 1):
+            x = round((y - b) / k)
+            _cell_rect(canvas, x, y, scale, color)
+
+
+def draw_dda(canvas, x1, y1, x2, y2, color="blue", scale=20):
+    """ЦДА: целое число шагов, дробные приращения, округление через +0.5"""
+    dx = x2 - x1
+    dy = y2 - y1
+    steps = max(abs(dx), abs(dy))
+
+    if steps == 0:
+        _cell_rect(canvas, x1, y1, scale, color)
+        return
+
+    x_inc = dx / steps
+    y_inc = dy / steps
+
+    x = float(x1) + 0.5
+    y = float(y1) + 0.5
+
+    for _ in range(int(steps) + 1):
+        px = int(x)
+        py = int(y)
+        _cell_rect(canvas, px, py, scale, color)
+        x += x_inc
+        y += y_inc
+
+
+def draw_bresenham_line(canvas, x1, y1, x2, y2, color="red", scale=20):
+    """Обобщённый алгоритм Брезенхема для отрезка"""
+    dx = abs(x2 - x1)
+    dy = abs(y2 - y1)
+    sx = 1 if x1 < x2 else -1
+    sy = 1 if y1 < y2 else -1
+    err = dx - dy
+
+    while True:
+        _cell_rect(canvas, x1, y1, scale, color)
+        if x1 == x2 and y1 == y2:
+            break
+        e2 = 2 * err
+        if e2 > -dy:
+            err -= dy
+            x1 += sx
+        if e2 < dx:
+            err += dx
+            y1 += sy
+
+
+def draw_wu_line(canvas, x1, y1, x2, y2, scale=20):
+    """Алгоритм Ву: сглаживание за счёт расчёта веса соседних пикселей"""
+    def fpart(val):
+        return val - math.floor(val)
+
+    def rfpart(val):
+        return 1.0 - fpart(val)
+
+    x0, y0, x1f, y1f = float(x1), float(y1), float(x2), float(y2)
+    steep = abs(y1f - y0) > abs(x1f - x0)
+    if steep:
+        x0, y0 = y0, x0
+        x1f, y1f = y1f, x1f
+    if x0 > x1f:
+        x0, x1f = x1f, x0
+        y0, y1f = y1f, y0
+
+    dx = x1f - x0
+    dy = y1f - y0
+    gradient = dy / dx if dx != 0 else 1.0
+
+    # Первая конечная точка
+    xend = round(x0)
+    yend = y0 + gradient * (xend - x0)
+    xgap = rfpart(x0 + 0.5)
+    xpxl1 = int(xend)
+    ypxl1 = int(math.floor(yend))
+    if steep:
+        _cell_rect(canvas, ypxl1, xpxl1, scale, _gray_hex(rfpart(yend) * xgap), outline="#d0d0d0")
+        _cell_rect(canvas, ypxl1 + 1, xpxl1, scale, _gray_hex(fpart(yend) * xgap), outline="#d0d0d0")
+    else:
+        _cell_rect(canvas, xpxl1, ypxl1, scale, _gray_hex(rfpart(yend) * xgap), outline="#d0d0d0")
+        _cell_rect(canvas, xpxl1, ypxl1 + 1, scale, _gray_hex(fpart(yend) * xgap), outline="#d0d0d0")
+    intery = yend + gradient
+
+    # Вторая конечная точка
+    xend = round(x1f)
+    yend = y1f + gradient * (xend - x1f)
+    xgap = fpart(x1f + 0.5)
+    xpxl2 = int(xend)
+    ypxl2 = int(math.floor(yend))
+    if steep:
+        _cell_rect(canvas, ypxl2, xpxl2, scale, _gray_hex(rfpart(yend) * xgap), outline="#d0d0d0")
+        _cell_rect(canvas, ypxl2 + 1, xpxl2, scale, _gray_hex(fpart(yend) * xgap), outline="#d0d0d0")
+    else:
+        _cell_rect(canvas, xpxl2, ypxl2, scale, _gray_hex(rfpart(yend) * xgap), outline="#d0d0d0")
+        _cell_rect(canvas, xpxl2, ypxl2 + 1, scale, _gray_hex(fpart(yend) * xgap), outline="#d0d0d0")
+
+    # Основной цикл
+    if steep:
+        for x in range(xpxl1 + 1, xpxl2):
+            fy = int(math.floor(intery))
+            _cell_rect(canvas, fy, x, scale, _gray_hex(rfpart(intery)), outline="#d0d0d0")
+            _cell_rect(canvas, fy + 1, x, scale, _gray_hex(fpart(intery)), outline="#d0d0d0")
+            intery += gradient
+    else:
+        for x in range(xpxl1 + 1, xpxl2):
+            fy = int(math.floor(intery))
+            _cell_rect(canvas, x, fy, scale, _gray_hex(rfpart(intery)), outline="#d0d0d0")
+            _cell_rect(canvas, x, fy + 1, scale, _gray_hex(fpart(intery)), outline="#d0d0d0")
+            intery += gradient
+
+
+def draw_bresenham_circle(canvas, xc, yc, r, color="green", scale=20):
+    """Целочисленный алгоритм Брезенхема для окружности"""
+    r = abs(int(r))
+    if r == 0:
+        _cell_rect(canvas, xc, yc, scale, color)
+        return
+
+    x = 0
+    y = r
+    d = 3 - 2 * r
+
+    while x <= y:
+        points = [
+            (xc + x, yc + y), (xc - x, yc + y),
+            (xc + x, yc - y), (xc - x, yc - y),
+            (xc + y, yc + x), (xc - y, yc + x),
+            (xc + y, yc - x), (xc - y, yc - x),
+        ]
+        for px, py in points:
+            _cell_rect(canvas, px, py, scale, color)
+
+        if d < 0:
+            d += 4 * x + 6
         else:
-            if y0 > y1:
-                x0, x1 = x1, x0
-                y0, y1 = y1, y0
-            k_inv = (x1 - x0) / (y1 - y0)
-            b_inv = x0 - k_inv * y0
-            for y in range(y0, y1 + 1):
-                x = round(k_inv * y + b_inv)
-                target.set_pixel(x, y, 1.0)
+            d += 4 * (x - y) + 10
+            y -= 1
+        x += 1
 
-    @staticmethod
-    def dda_line(x0, y0, x1, y1, target):
-        """Алгоритм ЦДА (цифрового дифференциального анализатора)"""
-        dx = x1 - x0
-        dy = y1 - y0
-        steps = max(abs(dx), abs(dy))
-        if steps == 0:
-            target.set_pixel(round(x0), round(y0), 1.0)
-            return
-        x_inc = dx / steps
-        y_inc = dy / steps
-        x = float(x0)
-        y = float(y0)
-        for _ in range(int(steps) + 1):
-            target.set_pixel(round(x), round(y), 1.0)
-            x += x_inc
-            y += y_inc
 
-    @staticmethod
-    def bresenham_line(x0, y0, x1, y1, target):
-        """Обобщённый целочисленный алгоритм Брезенхема (все 8 октантов)"""
-        x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
-        dx = abs(x1 - x0)
-        dy = abs(y1 - y0)
-        sx = 1 if x0 < x1 else -1
-        sy = 1 if y0 < y1 else -1
-        err = dx - dy
-        while True:
-            target.set_pixel(x0, y0, 1.0)
-            if x0 == x1 and y0 == y1:
-                break
-            e2 = 2 * err
-            if e2 > -dy:
-                err -= dy
-                x0 += sx
-            if e2 < dx:
-                err += dx
-                y0 += sy
+def draw_castle_piteway_ellipse(canvas, xc, yc, rx, ry, color="teal", scale=20):
+    """Целочисленный алгоритм Кастла-Питвея (midpoint) для эллипса"""
+    rx, ry = abs(int(rx)), abs(int(ry))
+    if rx == 0 and ry == 0:
+        _cell_rect(canvas, xc, yc, scale, color)
+        return
+    if rx == 0:
+        draw_bresenham_line(canvas, xc, yc - ry, xc, yc + ry, color, scale)
+        return
+    if ry == 0:
+        draw_bresenham_line(canvas, xc - rx, yc, xc + rx, yc, color, scale)
+        return
 
-    @staticmethod
-    def wu_line(x0, y0, x1, y1, target):
-        """Алгоритм Ву (сглаживание с честным расчётом прозрачности Alpha)"""
-        def fpart(val):
-            return val - math.floor(val)
+    x = 0
+    y = ry
+    rx2 = rx * rx
+    ry2 = ry * ry
 
-        def rfpart(val):
-            return 1.0 - fpart(val)
+    d1 = 4 * ry2 - 4 * rx2 * ry + rx2
+    dx = 2 * ry2 * x
+    dy = 2 * rx2 * y
 
-        x0, y0, x1, y1 = float(x0), float(y0), float(x1), float(y1)
-        steep = abs(y1 - y0) > abs(x1 - x0)
-        if steep:
-            x0, y0 = y0, x0
-            x1, y1 = y1, x1
-        if x0 > x1:
-            x0, x1 = x1, x0
-            y0, y1 = y1, y0
-
-        dx = x1 - x0
-        dy = y1 - y0
-        gradient = dy / dx if dx != 0 else 1.0
-
-        # Первая конечная точка
-        xend = round(x0)
-        yend = y0 + gradient * (xend - x0)
-        xgap = rfpart(x0 + 0.5)
-        xpxl1 = int(xend)
-        ypxl1 = int(math.floor(yend))
-        if steep:
-            target.set_pixel(ypxl1, xpxl1, rfpart(yend) * xgap)
-            target.set_pixel(ypxl1 + 1, xpxl1, fpart(yend) * xgap)
+    # Область 1
+    while dx < dy:
+        for px, py in (
+            (xc + x, yc + y), (xc - x, yc + y),
+            (xc + x, yc - y), (xc - x, yc - y),
+        ):
+            _cell_rect(canvas, px, py, scale, color)
+        x += 1
+        dx += 2 * ry2
+        if d1 < 0:
+            d1 += 4 * dx + 4 * ry2
         else:
-            target.set_pixel(xpxl1, ypxl1, rfpart(yend) * xgap)
-            target.set_pixel(xpxl1, ypxl1 + 1, fpart(yend) * xgap)
-        intery = yend + gradient
-
-        # Вторая конечная точка
-        xend = round(x1)
-        yend = y1 + gradient * (xend - x1)
-        xgap = fpart(x1 + 0.5)
-        xpxl2 = int(xend)
-        ypxl2 = int(math.floor(yend))
-        if steep:
-            target.set_pixel(ypxl2, xpxl2, rfpart(yend) * xgap)
-            target.set_pixel(ypxl2 + 1, xpxl2, fpart(yend) * xgap)
-        else:
-            target.set_pixel(xpxl2, ypxl2, rfpart(yend) * xgap)
-            target.set_pixel(xpxl2, ypxl2 + 1, fpart(yend) * xgap)
-
-        # Основной цикл
-        if steep:
-            for x in range(xpxl1 + 1, xpxl2):
-                floor_y = int(math.floor(intery))
-                target.set_pixel(floor_y, x, rfpart(intery))
-                target.set_pixel(floor_y + 1, x, fpart(intery))
-                intery += gradient
-        else:
-            for x in range(xpxl1 + 1, xpxl2):
-                floor_y = int(math.floor(intery))
-                target.set_pixel(x, floor_y, rfpart(intery))
-                target.set_pixel(x, floor_y + 1, fpart(intery))
-                intery += gradient
-
-    @staticmethod
-    def bresenham_circle(xc, yc, r, target):
-        """Целочисленный алгоритм Брезенхема для окружности (8-симметрия)"""
-        xc, yc, r = int(xc), int(yc), abs(int(r))
-        if r == 0:
-            target.set_pixel(xc, yc, 1.0)
-            return
-        x = 0
-        y = r
-        d = 3 - 2 * r
-        while y >= x:
-            target.set_pixel(xc + x, yc + y, 1.0)
-            target.set_pixel(xc - x, yc + y, 1.0)
-            target.set_pixel(xc + x, yc - y, 1.0)
-            target.set_pixel(xc - x, yc - y, 1.0)
-            target.set_pixel(xc + y, yc + x, 1.0)
-            target.set_pixel(xc - y, yc + x, 1.0)
-            target.set_pixel(xc + y, yc - x, 1.0)
-            target.set_pixel(xc - y, yc - x, 1.0)
-            if d < 0:
-                d += 4 * x + 6
-            else:
-                d += 4 * (x - y) + 10
-                y -= 1
-            x += 1
-
-    @staticmethod
-    def castle_piteway_ellipse(xc, yc, rx, ry, target):
-        """Полностью целочисленный алгоритм Кастла-Питвея (midpoint) для эллипса"""
-        xc, yc = int(xc), int(yc)
-        rx, ry = abs(int(rx)), abs(int(ry))
-        if rx == 0 and ry == 0:
-            target.set_pixel(xc, yc, 1.0)
-            return
-        if rx == 0:
-            RasterEngine.bresenham_line(xc, yc - ry, xc, yc + ry, target)
-            return
-        if ry == 0:
-            RasterEngine.bresenham_line(xc - rx, yc, xc + rx, yc, target)
-            return
-
-        x = 0
-        y = ry
-        rx2 = rx * rx
-        ry2 = ry * ry
-
-        # Умножено на 4 для полного исключения вещественной арифметики (без 0.25 и 0.5)
-        d1 = 4 * ry2 - 4 * rx2 * ry + rx2
-        dx = 2 * ry2 * x
-        dy = 2 * rx2 * y
-
-        # Область 1
-        while dx < dy:
-            target.set_pixel(xc + x, yc + y, 1.0)
-            target.set_pixel(xc - x, yc + y, 1.0)
-            target.set_pixel(xc + x, yc - y, 1.0)
-            target.set_pixel(xc - x, yc - y, 1.0)
-            x += 1
-            dx += 2 * ry2
-            if d1 < 0:
-                d1 += 4 * dx + 4 * ry2
-            else:
-                y -= 1
-                dy -= 2 * rx2
-                d1 += 4 * (dx - dy) + 4 * ry2
-
-        # Область 2: 4 * (ry^2*(x + 0.5)^2 + rx^2*(y - 1)^2 - rx^2*ry^2)
-        d2 = (
-            ry2 * (2 * x + 1) * (2 * x + 1)
-            + 4 * rx2 * (y - 1) * (y - 1)
-            - 4 * rx2 * ry2
-        )
-        while y >= 0:
-            target.set_pixel(xc + x, yc + y, 1.0)
-            target.set_pixel(xc - x, yc + y, 1.0)
-            target.set_pixel(xc + x, yc - y, 1.0)
-            target.set_pixel(xc - x, yc - y, 1.0)
             y -= 1
             dy -= 2 * rx2
-            if d2 > 0:
-                d2 += 4 * rx2 - 4 * dy
-            else:
-                x += 1
-                dx += 2 * ry2
-                d2 += 4 * (dx - dy) + 4 * rx2
+            d1 += 4 * (dx - dy) + 4 * ry2
 
-
-# ==========================================
-# 3. ОТРИСОВКА РАСТРА (GridPainter)
-# ==========================================
-class GridPainter(QGraphicsView):
-    def __init__(self, grid, parent=None):
-        super().__init__(parent)
-        self.grid = grid
-        self.pixel_size = 1
-        self.scene = QGraphicsScene(self)
-        self.setScene(self.scene)
-        self.setRenderHint(QPainter.Antialiasing, False)
-        self.render_grid()
-
-    def set_pixel_size(self, size):
-        self.pixel_size = max(1, int(size))
-        self.render_grid()
-
-    def render_grid(self):
-        self.scene.clear()
-        w = self.grid.width
-        h = self.grid.height
-        ps = self.pixel_size
-
-        img = QImage(w, h, QImage.Format_ARGB32)
-        img.fill(Qt.white)
-
-        for y in range(h):
-            row = self.grid.grid[y]
-            for x in range(w):
-                intensity = row[x]
-                if intensity > 0.0:
-                    img.setPixelColor(x, y, QColor(0, 0, 0, int(round(intensity * 255))))
-
-        pixmap = QPixmap.fromImage(img).scaled(
-            w * ps, h * ps, Qt.IgnoreAspectRatio, Qt.FastTransformation
-        )
-        self.scene.addPixmap(pixmap)
-
-        if ps >= 6:
-            grid_pen = QPen(QColor(215, 215, 215))
-            step = 10
-            for x in range(0, w + 1, step):
-                self.scene.addLine(x * ps, 0, x * ps, h * ps, grid_pen)
-            for y in range(0, h + 1, step):
-                self.scene.addLine(0, y * ps, w * ps, y * ps, grid_pen)
-
-        self.scene.addLine(0, 0, w * ps, 0, QPen(Qt.red, 2))
-        self.scene.addLine(0, 0, 0, h * ps, QPen(Qt.green, 2))
-
-        font = QFont("Arial", 10)
-        text_x = self.scene.addText("X", font)
-        text_x.setPos(max(0, w * ps - 22), 4)
-        text_x.setDefaultTextColor(Qt.red)
-
-        text_y = self.scene.addText("Y", font)
-        text_y.setPos(4, max(0, h * ps - 22))
-        text_y.setDefaultTextColor(Qt.green)
-
-        rect = QRectF(0, 0, w * ps, h * ps)
-        self.scene.setSceneRect(rect)
-        self.setSceneRect(rect)
-
-
-# ==========================================
-# 4. ГЛАВНОЕ ОКНО
-# ==========================================
-class MainWindow(QMainWindow):
-    ALGORITHMS = [
-        "Пошаговый",
-        "ЦДА (DDA)",
-        "Брезенхем (Линия)",
-        "Ву (Сглаживание)",
-        "Брезенхем (Окружность)",
-        "Кастл-Питвей (Эллипс)",
-    ]
-
-    def __init__(self):
-        super().__init__()
-        self.setWindowTitle("ЛР № 4 — Базовые растровые алгоритмы (на 9–10)")
-        self.resize(1280, 760)
-        self.grid = VirtualGrid(800, 600)
-        self.painter = GridPainter(self.grid)
-        self.init_ui()
-        self.on_algo_changed(self.algo_combo.currentText())
-
-    def init_ui(self):
-        central = QWidget()
-        self.setCentralWidget(central)
-        layout = QHBoxLayout(central)
-
-        left_panel = QWidget()
-        left_layout = QVBoxLayout(left_panel)
-
-        algo_group = QGroupBox("Алгоритм")
-        algo_layout = QVBoxLayout(algo_group)
-        self.algo_combo = QComboBox()
-        self.algo_combo.addItems(self.ALGORITHMS)
-        self.algo_combo.currentTextChanged.connect(self.on_algo_changed)
-        algo_layout.addWidget(self.algo_combo)
-        left_layout.addWidget(algo_group)
-
-        coord_group = QGroupBox("Параметры")
-        coord_layout = QFormLayout(coord_group)
-        self.in_p1 = QLineEdit("50")
-        self.in_p2 = QLineEdit("50")
-        self.in_p3 = QLineEdit("750")
-        self.in_p4 = QLineEdit("550")
-        self.lbl_p1 = QLabel("X1:")
-        self.lbl_p2 = QLabel("Y1:")
-        self.lbl_p3 = QLabel("X2:")
-        self.lbl_p4 = QLabel("Y2:")
-        coord_layout.addRow(self.lbl_p1, self.in_p1)
-        coord_layout.addRow(self.lbl_p2, self.in_p2)
-        coord_layout.addRow(self.lbl_p3, self.in_p3)
-        coord_layout.addRow(self.lbl_p4, self.in_p4)
-        left_layout.addWidget(coord_group)
-
-        btn_layout = QVBoxLayout()
-        self.btn_draw = QPushButton("Нарисовать")
-        self.btn_draw.clicked.connect(self.draw_single)
-        btn_layout.addWidget(self.btn_draw)
-
-        self.btn_fan = QPushButton("Тест (веер отрезков / сглаживание)")
-        self.btn_fan.clicked.connect(self.draw_test_fan)
-        btn_layout.addWidget(self.btn_fan)
-
-        self.btn_bench = QPushButton("Бенчмарк (100k линий + 50k окр.)")
-        self.btn_bench.clicked.connect(self.run_benchmark)
-        btn_layout.addWidget(self.btn_bench)
-
-        self.btn_clear = QPushButton("Очистить")
-        self.btn_clear.clicked.connect(self.clear_grid)
-        btn_layout.addWidget(self.btn_clear)
-        left_layout.addLayout(btn_layout)
-
-        zoom_group = QGroupBox("Масштаб")
-        zoom_layout = QHBoxLayout(zoom_group)
-        self.zoom_spin = QSpinBox()
-        self.zoom_spin.setRange(1, 24)
-        self.zoom_spin.setValue(1)
-        self.zoom_spin.valueChanged.connect(self.change_zoom)
-        zoom_layout.addWidget(QLabel("Размер пикселя:"))
-        zoom_layout.addWidget(self.zoom_spin)
-        left_layout.addWidget(zoom_group)
-
-        self.info_label = QLabel("Время: --")
-        self.info_label.setStyleSheet("font-weight: bold; color: #1a5fb4;")
-        self.info_label.setWordWrap(True)
-        left_layout.addWidget(self.info_label)
-
-        help_text = QLabel(
-            "Подсказка: целочисленные координаты (x, y) привязаны к ячейке "
-            "[x, y] двумерного массива VirtualGrid; при масштабе ≥ 6 рисуется сетка."
-        )
-        help_text.setWordWrap(True)
-        left_layout.addWidget(help_text)
-
-        left_layout.addStretch()
-        left_panel.setFixedWidth(330)
-
-        right_panel = QSplitter(Qt.Vertical)
-        right_panel.addWidget(self.painter)
-
-        if HAS_MATPLOTLIB:
-            self.figure = Figure(figsize=(8, 3.0), tight_layout=True)
-            self.canvas = FigureCanvas(self.figure)
-            right_panel.addWidget(self.canvas)
+    # Область 2
+    d2 = ry2 * (2 * x + 1) * (2 * x + 1) + 4 * rx2 * (y - 1) * (y - 1) - 4 * rx2 * ry2
+    while y >= 0:
+        for px, py in (
+            (xc + x, yc + y), (xc - x, yc + y),
+            (xc + x, yc - y), (xc - x, yc - y),
+        ):
+            _cell_rect(canvas, px, py, scale, color)
+        y -= 1
+        dy -= 2 * rx2
+        if d2 > 0:
+            d2 += 4 * rx2 - 4 * dy
         else:
-            placeholder = QLabel(
-                "Для отображения графиков установите matplotlib:\npip install matplotlib"
-            )
-            placeholder.setAlignment(Qt.AlignCenter)
-            right_panel.addWidget(placeholder)
+            x += 1
+            dx += 2 * ry2
+            d2 += 4 * (dx - dy) + 4 * rx2
 
-        right_panel.setSizes([450, 290])
-        layout.addWidget(left_panel)
-        layout.addWidget(right_panel)
 
-    def on_algo_changed(self, algo_name):
-        if algo_name in ("Пошаговый", "ЦДА (DDA)", "Брезенхем (Линия)", "Ву (Сглаживание)"):
-            self.lbl_p1.setText("X1:")
-            self.lbl_p2.setText("Y1:")
-            self.lbl_p3.setText("X2:")
-            self.lbl_p4.setText("Y2:")
-            self.in_p4.setEnabled(True)
-        elif algo_name == "Брезенхем (Окружность)":
-            self.lbl_p1.setText("Центр X:")
-            self.lbl_p2.setText("Центр Y:")
-            self.lbl_p3.setText("Радиус R:")
-            self.lbl_p4.setText("Не используется:")
-            self.in_p4.setEnabled(False)
-        elif algo_name == "Кастл-Питвей (Эллипс)":
-            self.lbl_p1.setText("Центр X:")
-            self.lbl_p2.setText("Центр Y:")
-            self.lbl_p3.setText("Полуось Rx:")
-            self.lbl_p4.setText("Полуось Ry:")
-            self.in_p4.setEnabled(True)
+class RasterApp:
+    MARGIN = 2  # отступ осей от края холста в клетках
+    MIN_SCALE = 5
+    MAX_SCALE = 80
 
-    def _run_algorithm(self, algo, p1, p2, p3, p4, target):
-        if algo == "Пошаговый":
-            RasterEngine.step_by_step_line(p1, p2, p3, p4, target)
-        elif algo == "ЦДА (DDA)":
-            RasterEngine.dda_line(p1, p2, p3, p4, target)
-        elif algo == "Брезенхем (Линия)":
-            RasterEngine.bresenham_line(p1, p2, p3, p4, target)
-        elif algo == "Ву (Сглаживание)":
-            RasterEngine.wu_line(p1, p2, p3, p4, target)
-        elif algo == "Брезенхем (Окружность)":
-            RasterEngine.bresenham_circle(p1, p2, p3, target)
-        elif algo == "Кастл-Питвей (Эллипс)":
-            RasterEngine.castle_piteway_ellipse(p1, p2, p3, p4, target)
+    def __init__(self, root):
+        self.root = root
+        self.root.title("ЛР4: Базовые растровые алгоритмы (на 9–10)")
+        self.root.geometry("1120x780")
 
-    def clear_grid(self):
-        self.grid.clear()
-        self.painter.render_grid()
-        self.info_label.setText("Холст очищен")
+        self.points = []  # точки в математических координатах (X вправо, Y вверх)
+        self.chart_win = None
 
-    def change_zoom(self):
-        self.painter.set_pixel_size(self.zoom_spin.value())
+        # --- верхняя панель управления ---
+        ctrl = ttk.Frame(root, padding=(8, 6))
+        ctrl.pack(side=tk.TOP, fill=tk.X)
 
-    def draw_single(self):
-        self.grid.clear()
-        algo = self.algo_combo.currentText()
+        ttk.Label(ctrl, text="Алгоритм:").pack(side=tk.LEFT)
+        self.algo_var = tk.StringVar(value="Брезенхем (Линия)")
+        algos = [
+            "Пошаговый",
+            "ЦДА",
+            "Брезенхем (Линия)",
+            "Ву (Сглаживание)",
+            "Брезенхем (Окружность)",
+            "Кастл-Питвей (Эллипс)",
+        ]
+        combo = ttk.Combobox(
+            ctrl, textvariable=self.algo_var, values=algos, state="readonly", width=22
+        )
+        combo.pack(side=tk.LEFT, padx=5)
+        combo.bind("<<ComboboxSelected>>", lambda e: self.redraw())
+
+        ttk.Button(ctrl, text="Сбросить точки", command=self.reset_points).pack(side=tk.LEFT, padx=3)
+        ttk.Button(ctrl, text="Пример", command=self.draw_example).pack(side=tk.LEFT, padx=3)
+        ttk.Button(ctrl, text="Бенчмарк", command=self.run_benchmark_with_chart).pack(
+            side=tk.LEFT, padx=3
+        )
+
+        # --- масштаб со стрелками вверх/вниз ---
+        ttk.Label(ctrl, text="Масштаб:").pack(side=tk.LEFT, padx=(14, 4))
+        self.scale_var = tk.IntVar(value=5)
+        self.scale_spin = ttk.Spinbox(
+            ctrl,
+            from_=self.MIN_SCALE,
+            to=self.MAX_SCALE,
+            increment=5,
+            width=4,
+            textvariable=self.scale_var,
+            command=self.on_scale_change,
+        )
+        self.scale_spin.pack(side=tk.LEFT)
+        self.scale_spin.bind("<Return>", self.on_scale_change)
+        self.scale_spin.bind("<FocusOut>", self.on_scale_change)
+        ttk.Label(ctrl, text="px").pack(side=tk.LEFT, padx=(3, 0))
+
+        # --- панель координат точек (ручной ввод + отображение) ---
+        pts_bar = ttk.Frame(root, padding=(8, 0, 8, 6))
+        pts_bar.pack(side=tk.TOP, fill=tk.X)
+
+        ttk.Label(pts_bar, text="Точка 1 (X1, Y1):").pack(side=tk.LEFT)
+        self.x1_entry = ttk.Entry(pts_bar, width=5, justify="right")
+        self.x1_entry.pack(side=tk.LEFT, padx=(4, 2))
+        self.y1_entry = ttk.Entry(pts_bar, width=5, justify="right")
+        self.y1_entry.pack(side=tk.LEFT, padx=(0, 10))
+
+        ttk.Label(pts_bar, text="Точка 2 (X2, Y2):").pack(side=tk.LEFT)
+        self.x2_entry = ttk.Entry(pts_bar, width=5, justify="right")
+        self.x2_entry.pack(side=tk.LEFT, padx=(4, 2))
+        self.y2_entry = ttk.Entry(pts_bar, width=5, justify="right")
+        self.y2_entry.pack(side=tk.LEFT, padx=(0, 8))
+
+        ttk.Button(pts_bar, text="Построить", command=self.apply_points_from_inputs).pack(
+            side=tk.LEFT, padx=(0, 14)
+        )
+        self.x1_entry.bind("<Return>", lambda e: self.apply_points_from_inputs())
+        self.y1_entry.bind("<Return>", lambda e: self.apply_points_from_inputs())
+        self.x2_entry.bind("<Return>", lambda e: self.apply_points_from_inputs())
+        self.y2_entry.bind("<Return>", lambda e: self.apply_points_from_inputs())
+
+        self.coords_display_var = tk.StringVar(value="P1: — | P2: —")
+        ttk.Label(
+            pts_bar, textvariable=self.coords_display_var,
+            font=("Consolas", 9, "bold"), foreground="#1f3a5f"
+        ).pack(side=tk.LEFT)
+
+        # --- статус-бар ---
+        self.status_var = tk.StringVar(value="Кликните по сетке или введите X1, Y1 и X2, Y2")
+        ttk.Label(
+            root, textvariable=self.status_var, relief="sunken", anchor="w"
+        ).pack(side=tk.BOTTOM, fill=tk.X)
+
+        # --- холст ---
+        self.canvas = tk.Canvas(root, bg="white", cursor="crosshair")
+        self.canvas.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 8))
+
+        self.canvas.bind("<Button-1>", self.on_click)
+        self.canvas.bind("<Motion>", self.on_move)
+        self.canvas.bind("<Configure>", lambda e: self.redraw())
+
+        self.root.after(50, self.redraw)
+
+    # ---------- масштаб и синхронизация координат ----------
+    def on_scale_change(self, event=None):
         try:
-            p1 = int(self.in_p1.text())
-            p2 = int(self.in_p2.text())
-            p3 = int(self.in_p3.text())
-            p4 = int(self.in_p4.text()) if self.in_p4.isEnabled() else 0
-        except ValueError:
-            self.info_label.setText("Ошибка: введите целые числа.")
+            val = int(round(float(str(self.scale_var.get()).strip().replace(",", "."))))
+        except (tk.TclError, ValueError):
+            val = self.MIN_SCALE
+        clamped = max(self.MIN_SCALE, min(self.MAX_SCALE, val))
+        self.scale_var.set(clamped)
+        self.redraw()
+
+    def sync_point_inputs(self):
+        """Обновляет поля ввода и строку отображения координат по self.points."""
+        p1_str = f"({self.points[0][0]}, {self.points[0][1]})" if len(self.points) >= 1 else "—"
+        p2_str = f"({self.points[1][0]}, {self.points[1][1]})" if len(self.points) >= 2 else "—"
+        self.coords_display_var.set(f"P1: {p1_str}  |  P2: {p2_str}")
+
+        for entry, idx, axis in (
+            (self.x1_entry, 0, 0),
+            (self.y1_entry, 0, 1),
+            (self.x2_entry, 1, 0),
+            (self.y2_entry, 1, 1),
+        ):
+            entry.delete(0, tk.END)
+            if len(self.points) > idx:
+                entry.insert(0, str(self.points[idx][axis]))
+
+    def apply_points_from_inputs(self):
+        raw_x1 = self.x1_entry.get().strip()
+        raw_y1 = self.y1_entry.get().strip()
+        raw_x2 = self.x2_entry.get().strip()
+        raw_y2 = self.y2_entry.get().strip()
+
+        if not (raw_x1 and raw_y1):
+            self.status_var.set("Введите координаты первой точки X1 и Y1.")
             return
 
-        start = time.perf_counter()
-        self._run_algorithm(algo, p1, p2, p3, p4, self.grid)
-        elapsed_ms = (time.perf_counter() - start) * 1000.0
-        self.painter.render_grid()
-        self.info_label.setText(f"{algo}: {elapsed_ms:.3f} мс")
+        try:
+            x1 = int(raw_x1)
+            y1 = int(raw_y1)
+        except ValueError:
+            self.status_var.set("Ошибка: X1 и Y1 должны быть целыми числами.")
+            return
 
-    def draw_test_fan(self):
-        self.grid.clear()
-        algo = self.algo_combo.currentText()
-        cx, cy = self.grid.width // 2, self.grid.height // 2
-        radius = min(cx, cy) - 40
-
-        start = time.perf_counter()
-        if algo == "Брезенхем (Окружность)":
-            for r in range(20, radius, 25):
-                RasterEngine.bresenham_circle(cx, cy, r, self.grid)
-        elif algo == "Кастл-Питвей (Эллипс)":
-            for rx in range(40, radius + 1, 35):
-                RasterEngine.castle_piteway_ellipse(cx, cy, rx, max(15, rx // 2), self.grid)
+        if raw_x2 or raw_y2:
+            if not (raw_x2 and raw_y2):
+                self.status_var.set("Введите обе координаты второй точки X2 и Y2.")
+                return
+            try:
+                x2 = int(raw_x2)
+                y2 = int(raw_y2)
+            except ValueError:
+                self.status_var.set("Ошибка: X2 и Y2 должны быть целыми числами.")
+                return
+            self.points = [(x1, y1), (x2, y2)]
         else:
-            for deg in range(0, 360, 15):
-                rad = math.radians(deg)
-                x1 = round(cx + radius * math.cos(rad))
-                y1 = round(cy + radius * math.sin(rad))
-                self._run_algorithm(algo, cx, cy, x1, y1, self.grid)
+            self.points = [(x1, y1)]
 
-        elapsed_ms = (time.perf_counter() - start) * 1000.0
-        self.painter.render_grid()
-        self.info_label.setText(f"Тест ({algo}): {elapsed_ms:.3f} мс")
+        self.sync_point_inputs()
+        self.redraw()
+        if len(self.points) == 1:
+            self.status_var.set(f"Задана точка 1: ({x1}, {y1}). Введите X2, Y2 или кликните по сетке.")
 
-    def run_benchmark(self):
-        self.grid.clear()
+    def cells(self):
+        s = self.scale_var.get()
+        return s, self.canvas.winfo_width(), self.canvas.winfo_height()
+
+    def s2m(self, c, r):
+        """клетка экрана (col, row сверху) -> математические (x, y вверх)"""
+        s, _, h = self.cells()
+        oy = max(self.MARGIN + 1, h // s - self.MARGIN)
+        return c - self.MARGIN, oy - 1 - r
+
+    def m2s(self, x, y):
+        """математические (x, y) -> клетка экрана (col, row сверху)"""
+        s, _, h = self.cells()
+        oy = max(self.MARGIN + 1, h // s - self.MARGIN)
+        return x + self.MARGIN, oy - 1 - y
+
+    # ---------- обработка мыши ----------
+    def on_move(self, event):
+        s, _, _ = self.cells()
+        x, y = self.s2m(event.x // s, event.y // s)
+        need = "точку 2 (или радиус / полуоси)" if len(self.points) == 1 else "точку 1"
+        self.status_var.set(f"Курсор: ({x}, {y}) | поставьте {need}")
+
+    def on_click(self, event):
+        s, _, _ = self.cells()
+        x, y = self.s2m(event.x // s, event.y // s)
+
+        if len(self.points) >= 2:
+            self.points = []
+        self.points.append((x, y))
+        self.sync_point_inputs()
+        self.redraw()
+
+        if len(self.points) == 1:
+            self.status_var.set(f"Точка 1: ({x}, {y}). Поставьте вторую точку.")
+        else:
+            self.status_var.set(
+                f"Точка 2: ({x}, {y}). Фигура построена. Следующий клик — новая фигура."
+            )
+
+    def reset_points(self):
+        self.points = []
+        self.sync_point_inputs()
+        self.status_var.set("Точки сброшены. Кликните: точка 1.")
+        self.redraw()
+
+    # ---------- отрисовка ----------
+    def redraw(self, *args):
+        s, w, h = self.cells()
+        if w < 20 or h < 20:
+            return
+        self.canvas.delete("all")
+
+        # сетка
+        for px in range(0, w, s):
+            self.canvas.create_line(px, 0, px, h, fill="#e6e6e6")
+        for py in range(0, h, s):
+            self.canvas.create_line(0, py, w, py, fill="#e6e6e6")
+
+        # оси
+        ox_px = self.MARGIN * s
+        oy_px = max(self.MARGIN + 1, h // s - self.MARGIN) * s
+        self.canvas.create_line(ox_px, 0, ox_px, h, fill="black", width=2)
+        self.canvas.create_line(0, oy_px, w, oy_px, fill="black", width=2)
+
+        # подписи
+        step = 1 if s >= 14 else (2 if s >= 8 else 5)
+        for i in range(0, w // s - self.MARGIN, step):
+            self.canvas.create_text(
+                ox_px + i * s + s // 2, oy_px + 10,
+                text=str(i), font=("Arial", 7), fill="gray"
+            )
+        for j in range(step, max(1, oy_px // s), step):
+            self.canvas.create_text(
+                ox_px - 8, oy_px - j * s - s // 2,
+                text=str(j), font=("Arial", 7), fill="gray", anchor=tk.E
+            )
+
+        # маркеры точек пользователя
+        for idx, (x, y) in enumerate(self.points):
+            c, r = self.m2s(x, y)
+            color = "orange" if idx == 0 else "purple"
+            self.canvas.create_rectangle(
+                c * s + 2, r * s + 2, (c + 1) * s - 2, (r + 1) * s - 2,
+                fill=color, outline="darkred", width=2
+            )
+            self.canvas.create_text(
+                c * s + s // 2, r * s + s // 2,
+                text=str(idx + 1), font=("Arial", 8, "bold"), fill="white"
+            )
+
+        # фигура
+        if len(self.points) == 2:
+            self.draw_figure()
+
+    def draw_figure(self):
+        s, _, _ = self.cells()
+        (x1, y1), (x2, y2) = self.points
+        algo = self.algo_var.get()
+        try:
+            if "Окружность" in algo:
+                r = int(round(math.hypot(x2 - x1, y2 - y1)))
+                if r == 0:
+                    self.status_var.set("Радиус = 0: вторая точка совпала с центром.")
+                    return
+                c, row = self.m2s(x1, y1)
+                draw_bresenham_circle(self.canvas, c, row, r, "green", s)
+                self.status_var.set(f"Окружность: центр ({x1}, {y1}), R = {r}")
+            elif "Эллипс" in algo:
+                rx = abs(x2 - x1)
+                ry = abs(y2 - y1)
+                c, row = self.m2s(x1, y1)
+                draw_castle_piteway_ellipse(self.canvas, c, row, rx, ry, "teal", s)
+                self.status_var.set(f"Эллипс: центр ({x1}, {y1}), Rx = {rx}, Ry = {ry}")
+            else:
+                c1, r1 = self.m2s(x1, y1)
+                c2, r2 = self.m2s(x2, y2)
+                if "Пошаговый" in algo:
+                    draw_step_by_step(self.canvas, c1, r1, c2, r2, "black", s)
+                elif "ЦДА" in algo:
+                    draw_dda(self.canvas, c1, r1, c2, r2, "blue", s)
+                elif "Ву" in algo:
+                    draw_wu_line(self.canvas, c1, r1, c2, r2, s)
+                    self.status_var.set(f"Отрезок (Ву): ({x1}, {y1}) -> ({x2}, {y2})")
+                else:
+                    draw_bresenham_line(self.canvas, c1, r1, c2, r2, "red", s)
+        except Exception as ex:
+            traceback.print_exc()
+            self.status_var.set(f"ОШИБКА отрисовки: {ex}")
+
+    def draw_example(self):
+        algo = self.algo_var.get()
+        if "Окружность" in algo:
+            self.points = [(8, 8), (12, 8)]   # R = 4
+        elif "Эллипс" in algo:
+            self.points = [(10, 9), (16, 12)]  # Rx = 6, Ry = 3
+        elif "Ву" in algo:
+            self.points = [(2, 2), (14, 7)]
+        else:
+            self.points = [(2, 2), (9, 7)]
+        self.sync_point_inputs()
+        self.redraw()
+        self.status_var.set("Показан пример. Клик — своя точка 1.")
+
+    def _make_dummy_canvas(self):
+        class DummyCanvas:
+            def create_rectangle(self, *args, **kwargs):
+                pass
+        return DummyCanvas()
+
+    def run_benchmark_with_chart(self):
+        """Замер времени алгоритмов на случайных наборах и построение графиков в отдельном окне."""
         rng = random.Random(42)
+        counts = [1000, 2000, 4000, 6000, 8000]
+        lengths = [30, 70, 140, 220, 320]
+        n_len = 500
 
-        # --- Часть 1: 100 000 случайных отрезков + 50 000 окружностей ---
-        counts = [20000, 40000, 60000, 80000, 100000]
-        line_algos = ["Пошаговый", "ЦДА (DDA)", "Брезенхем (Линия)", "Ву (Сглаживание)"]
-
+        max_n = counts[-1]
         segments = [
             (
-                rng.randint(0, self.grid.width - 1),
-                rng.randint(0, self.grid.height - 1),
-                rng.randint(0, self.grid.width - 1),
-                rng.randint(0, self.grid.height - 1),
+                rng.randint(0, 400), rng.randint(0, 400),
+                rng.randint(0, 400), rng.randint(0, 400)
             )
-            for _ in range(100000)
+            for _ in range(max_n)
         ]
         circles = [
             (
-                rng.randint(0, self.grid.width - 1),
-                rng.randint(0, self.grid.height - 1),
-                rng.randint(5, 100),
+                rng.randint(80, 320), rng.randint(80, 320),
+                rng.randint(5, 60)
             )
-            for _ in range(50000)
+            for _ in range(max_n // 2)
+        ]
+        ellipses = [
+            (
+                rng.randint(100, 300), rng.randint(100, 300),
+                rng.randint(10, 70), rng.randint(8, 50)
+            )
+            for _ in range(max_n // 2)
         ]
 
-        results_count = {name: [] for name in line_algos}
-        circle_times = []
+        dummy = self._make_dummy_canvas()
+        line_algos = [
+            ("Пошаговый", lambda x0, y0, x1, y1: draw_step_by_step(dummy, x0, y0, x1, y1, scale=1)),
+            ("ЦДА", lambda x0, y0, x1, y1: draw_dda(dummy, x0, y0, x1, y1, scale=1)),
+            ("Брезенхем", lambda x0, y0, x1, y1: draw_bresenham_line(dummy, x0, y0, x1, y1, scale=1)),
+            ("Ву", lambda x0, y0, x1, y1: draw_wu_line(dummy, x0, y0, x1, y1, scale=1)),
+        ]
 
-        # Прогрев
-        for x0, y0, x1, y1 in segments[:200]:
-            RasterEngine.bresenham_line(x0, y0, x1, y1, self.grid)
+        results_count = {name: [] for name, _ in line_algos}
+        circle_times = []
+        ellipse_times = []
 
         for n in counts:
-            self.info_label.setText(f"Бенчмарк... N = {n} линий / {n // 2} окружностей")
-            QApplication.processEvents()
+            self.status_var.set(f"Бенчмарк по количеству: N = {n}...")
+            self.root.update_idletasks()
 
-            for name in line_algos:
+            for name, fn in line_algos:
+                batch = segments[:n]
                 t0 = time.perf_counter()
-                for x0, y0, x1, y1 in segments[:n]:
-                    self._run_algorithm(name, x0, y0, x1, y1, self.grid)
+                for x0, y0, x1, y1 in batch:
+                    fn(x0, y0, x1, y1)
                 results_count[name].append((time.perf_counter() - t0) * 1000.0)
 
+            c_batch = circles[: n // 2]
             t0 = time.perf_counter()
-            for xc, yc, r in circles[: n // 2]:
-                RasterEngine.bresenham_circle(xc, yc, r, self.grid)
+            for xc, yc, r in c_batch:
+                draw_bresenham_circle(dummy, xc, yc, r, scale=1)
             circle_times.append((time.perf_counter() - t0) * 1000.0)
 
-        # --- Часть 2: зависимость времени от длины линий (фиксируем 2000 отрезков) ---
-        lengths = [50, 100, 200, 350, 500]
-        results_len = {name: [] for name in line_algos}
-        cx, cy = self.grid.width // 2, self.grid.height // 2
-        n_len = 2000
+            e_batch = ellipses[: n // 2]
+            t0 = time.perf_counter()
+            for xc, yc, rx, ry in e_batch:
+                draw_castle_piteway_ellipse(dummy, xc, yc, rx, ry, scale=1)
+            ellipse_times.append((time.perf_counter() - t0) * 1000.0)
 
+        len_batches = {}
+        cx, cy = 220, 220
         for length in lengths:
-            self.info_label.setText(f"Бенчмарк по длине... L = {length} px")
-            QApplication.processEvents()
             half = length / 2.0
-            len_segments = []
+            arr = []
             for _ in range(n_len):
                 ang = rng.uniform(0, 2 * math.pi)
                 dx = math.cos(ang) * half
                 dy = math.sin(ang) * half
-                len_segments.append((round(cx - dx), round(cy - dy), round(cx + dx), round(cy + dy)))
+                arr.append((round(cx - dx), round(cy - dy), round(cx + dx), round(cy + dy)))
+            len_batches[length] = arr
 
-            for name in line_algos:
+        results_len = {name: [] for name, _ in line_algos}
+        for length in lengths:
+            self.status_var.set(f"Бенчмарк по длине отрезка: L = {length} px...")
+            self.root.update_idletasks()
+            arr = len_batches[length]
+            for name, fn in line_algos:
                 t0 = time.perf_counter()
-                for x0, y0, x1, y1 in len_segments:
-                    self._run_algorithm(name, x0, y0, x1, y1, self.grid)
+                for x0, y0, x1, y1 in arr:
+                    fn(x0, y0, x1, y1)
                 results_len[name].append((time.perf_counter() - t0) * 1000.0)
 
-        self.painter.render_grid()
-        summary = " | ".join(f"{k}: {results_count[k][-1]:.0f} мс" for k in line_algos)
-        self.info_label.setText(
-            f"Готово (100k линий + 50k окр.):\n{summary}\nОкружность: {circle_times[-1]:.0f} мс"
+        summary = " | ".join(f"{k}: {results_count[k][-1]:.1f} мс" for k, _ in line_algos)
+        self.status_var.set(
+            f"Готово (N={counts[-1]}): {summary} | Окр(N/2): {circle_times[-1]:.1f} мс | Элл(N/2): {ellipse_times[-1]:.1f} мс"
         )
 
-        if HAS_MATPLOTLIB:
-            self.figure.clear()
-            ax1 = self.figure.add_subplot(121)
-            for name in line_algos:
-                ax1.plot(counts, results_count[name], marker="o", label=name)
-            ax1.plot(
-                counts, circle_times, marker="s", linestyle="--", label="Окружн. (N/2)"
+        if not HAS_MATPLOTLIB:
+            self.status_var.set(
+                self.status_var.get() + " (для графика установите matplotlib)"
             )
-            ax1.set_title("Время от количества примитивов")
-            ax1.set_xlabel("Количество линий (окр. = N/2)")
-            ax1.set_ylabel("Время (мс)")
-            ax1.grid(True)
-            ax1.legend(fontsize=8)
+            return
 
-            ax2 = self.figure.add_subplot(122)
-            for name in line_algos:
-                ax2.plot(lengths, results_len[name], marker="o", label=name)
-            ax2.set_title(f"Время от длины линии (N={n_len})")
-            ax2.set_xlabel("Длина линии (пиксели)")
-            ax2.set_ylabel("Время (мс)")
-            ax2.grid(True)
-            ax2.legend(fontsize=8)
-            self.canvas.draw()
+        self._show_benchmark_window(
+            counts, results_count, circle_times, ellipse_times, lengths, results_len, n_len
+        )
+
+    def _show_benchmark_window(
+        self, counts, results_count, circle_times, ellipse_times, lengths, results_len, n_len
+    ):
+        if self.chart_win is not None and self.chart_win.winfo_exists():
+            self.chart_win.destroy()
+
+        win = tk.Toplevel(self.root)
+        win.title("Графики производительности алгоритмов")
+        win.geometry("960x440")
+        self.chart_win = win
+
+        fig = Figure(figsize=(9.6, 4.4), dpi=100, tight_layout=True)
+
+        ax1 = fig.add_subplot(121)
+        for name, _ in [
+            ("Пошаговый", None),
+            ("ЦДА", None),
+            ("Брезенхем", None),
+            ("Ву", None),
+        ]:
+            ax1.plot(counts, results_count[name], marker="o", label=name)
+        ax1.plot(counts, circle_times, marker="s", linestyle="--", label="Окружность (N/2)")
+        ax1.plot(counts, ellipse_times, marker="^", linestyle=":", label="Эллипс (N/2)")
+        ax1.set_title("Время от числа примитивов")
+        ax1.set_xlabel("N отрезков (окр./элл. = N/2)")
+        ax1.set_ylabel("Время (мс)")
+        ax1.grid(True)
+        ax1.legend(fontsize=8)
+
+        ax2 = fig.add_subplot(122)
+        for name, _ in [
+            ("Пошаговый", None),
+            ("ЦДА", None),
+            ("Брезенхем", None),
+            ("Ву", None),
+        ]:
+            ax2.plot(lengths, results_len[name], marker="o", label=name)
+        ax2.set_title(f"Время от длины отрезка (N={n_len})")
+        ax2.set_xlabel("Длина отрезка (клетки)")
+        ax2.set_ylabel("Время (мс)")
+        ax2.grid(True)
+        ax2.legend(fontsize=8)
+
+        canvas = FigureCanvasTkAgg(fig, master=win)
+        canvas.draw()
+        canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
 
 
 if __name__ == "__main__":
-    app = QApplication(sys.argv)
-    window = MainWindow()
-    window.show()
-    sys.exit(app.exec_())
+    root = tk.Tk()
+    app = RasterApp(root)
+    root.mainloop()
