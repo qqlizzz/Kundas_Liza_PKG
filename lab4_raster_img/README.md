@@ -32,7 +32,7 @@ $$
 Если \(|dx| \ge |dy|\) (ведущая ось \(x\)):
 
 $$
-y = \operatorname{round}(k x + b), \qquad x = x_1, \dots, x_2
+y = \mathrm{round}(k x + b), \qquad x = x_1, \dots, x_2
 $$
 
 Иначе (ведущая ось \(y\)):
@@ -42,7 +42,7 @@ k^{-1} = \frac{x_2 - x_1}{y_2 - y_1}, \qquad b^{-1} = x_1 - k^{-1} y_1
 $$
 
 $$
-x = \operatorname{round}(k^{-1} y + b^{-1}), \qquad y = y_1, \dots, y_2
+x = \mathrm{round}(k^{-1} y + b^{-1}), \qquad y = y_1, \dots, y_2
 $$
 
 **Сложность:** \(O(\max(|dx|, |dy|))\).
@@ -64,7 +64,7 @@ $$
 Начало: \(x = x_1,\; y = y_1\). На каждом шаге \(i = 0 \dots \text{steps}\):
 
 $$
-\text{вывести } \big(\operatorname{round}(x), \operatorname{round}(y)\big), \qquad x \mathrel{+}= x_{inc}, \quad y \mathrel{+}= y_{inc}
+\text{вывести } \big(\mathrm{round}(x), \mathrm{round}(y)\big), \qquad x \mathrel{+}= x_{inc}, \quad y \mathrel{+}= y_{inc}
 $$
 
 **Сложность:** \(O(\text{steps})\).
@@ -157,7 +157,7 @@ $$
 Первая конечная точка:
 
 $$
-x_{end} = \operatorname{round}(x_1), \qquad y_{end} = y_1 + \text{gradient} \cdot (x_{end} - x_1)
+x_{end} = \mathrm{round}(x_1), \qquad y_{end} = y_1 + \text{gradient} \cdot (x_{end} - x_1)
 $$
 
 $$
